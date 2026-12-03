@@ -149,7 +149,7 @@ function back() { const v = S.stack.pop(); if (v) { S.view = v; S.sheet = null; 
 const TITLES = {addcreator: 'Add a creator', creatordone: 'New creator', home: 'Home', reels: 'Reels', create: 'Create', schedule: 'Schedule', more: 'More', job: 'Hermes', results: 'Results', lessons: 'Lessons',
   spending: 'Spending', history: 'Chat history', laptop: 'Bot + laptop', accounts: 'Accounts', appearance: 'Appearance', scripts: 'Scripts',
   script: 'Script', copy: 'Copy a reel or post', take: 'Talking-head take', overlay: 'Overlay clip', photos: 'Photo ideas', upscale: 'Upscale queue',
-  ask: 'Ask Hermes', reel: 'Reel', capcut: 'CapCut'};
+  ask: 'Ask Hermes', reel: 'Reel', capcut: 'CapCut', briefs: 'Daily briefs'};
 
 async function load(view) {
   if (S.asleep) return;
@@ -161,6 +161,7 @@ async function load(view) {
     else if (['history', 'results', 'ask', 'photos', 'upscale', 'job'].includes(view)) { S.jobs = (await api('jobs')).jobs; }
     else if (view === 'spending') { S.spend = await api('spending'); }
     else if (view === 'lessons') { S.lessons = await api('lessons'); }
+    else if (view === 'briefs') { S.briefs = await api('briefs'); briefSeen((S.briefs.items[0] || {}).at); }
     else if (view === 'accounts') { S.accounts = (await api('accounts')).accounts; }
     else if (view === 'laptop') { S.laptop = await api('laptop'); }
     else return;
@@ -178,9 +179,12 @@ function saveSnap() {
   const h = S.home; if (!h) return;
   const snap = {t: Math.floor(Date.now() / 1000), laptop: h.laptop, balances: h.balances, reels: h.reels,
     spending: h.spending && {credits: h.spending.credits, usd: h.spending.usd},
-    schedule: h.schedule && {items: (h.schedule.items || []).slice(0, 30).map(i => ({day: i.day, type: i.type, status: i.status, ny: i.ny, il: i.il, title: String(i.title).slice(0, 40)}))}};
+    schedule: h.schedule && {items: (h.schedule.items || []).slice(0, 30).map(i => ({day: i.day, type: i.type, status: i.status, ny: i.ny, il: i.il, title: String(i.title).slice(0, 40)}))},
+    // the start of the newest brief, so it still shows while the laptop sleeps (CloudStorage keeps ≤ 4 KB)
+    brief: h.brief && {kind: h.brief.kind, at: h.brief.at, when: h.brief.when, text: String(h.brief.text).slice(0, 700)}};
   let s = JSON.stringify(snap);
-  while (s.length > 4000 && snap.schedule.items.length) { snap.schedule.items.pop(); s = JSON.stringify(snap); }
+  while (s.length > 4000 && snap.schedule && snap.schedule.items.length) { snap.schedule.items.pop(); s = JSON.stringify(snap); }
+  if (s.length > 4000 && snap.brief) { snap.brief.text = snap.brief.text.slice(0, 200); s = JSON.stringify(snap); }
   store.set('snap', s);
 }
 function offline() {
@@ -252,7 +256,7 @@ function side() {
   return `<aside class="side"><div class="brand">AI OFM Creator<small>by Snoz</small></div>
     <button class="who" onclick="A.sheet('creators')">${avatar(32)}<div><b>${esc(CR().name)} ▾</b><small>${esc(CR().handle)}</small></div></button>
     ${nav('home', '🏠', 'Home')}${nav('reels', '🎬', 'Reels')}${nav('create', '➕', 'Create')}${nav('schedule', '📅', 'Schedule')}
-    <div class="grp">More</div>${nav('results', '📊', 'Results')}${nav('lessons', '🧠', 'Lessons')}${nav('spending', '💰', 'Spending')}
+    <div class="grp">More</div>${nav('briefs', '🔔', 'Daily briefs')}${nav('results', '📊', 'Results')}${nav('lessons', '🧠', 'Lessons')}${nav('spending', '💰', 'Spending')}
     ${nav('history', '💬', 'Chat history')}${nav('laptop', '🤖', 'Bot + laptop')}${nav('accounts', '👥', 'Accounts')}${nav('appearance', '🎨', 'Appearance')}
     <div class="foot">${S.asleep ? '💤 Laptop asleep' : '● Laptop awake'}${S.home && S.home.laptop ? ` · ${S.home.laptop.time_ny} NY / ${S.home.laptop.time_il} IL` : ''}</div></aside>`;
 }
@@ -295,6 +299,25 @@ const dis = () => '';  // never dead buttons: a tap while offline retries, and s
 
 /* ---------------------------------------------------------------- views */
 const V = {};
+// ---- daily briefs (Hermes' 09:00 morning brief and 21:00 evening check, shown here instead of in the Telegram chat)
+const BRIEF = {morning: ['☀️', 'Morning brief'], evening: ['🌙', 'Evening check']};
+function briefSeen(at) { if (at) try { localStorage.setItem('aiofm-brief-seen', String(at)); } catch (e) {} }
+const briefIsNew = b => { try { return b.at > (+localStorage.getItem('aiofm-brief-seen') || 0); } catch (e) { return false; } };
+function briefCard(b) {
+  if (!b || !b.text) return '';
+  const [ic, name] = BRIEF[b.kind] || ['🔔', 'Brief'];
+  const lines = String(b.text).split('\n').map(x => x.trim()).filter(Boolean).slice(1, 4);  // line 1 = the brief's own title
+  return `<button class="card" style="width:100%;text-align:left" onclick="A.go('briefs')"><div class="hrow"><b>${ic} ${name}</b><span class="mut">${esc(b.when)} Israel</span>${briefIsNew(b) ? '<span class="tag acc">new</span>' : ''}<span class="sp"></span><span class="mut">›</span></div>
+    <div class="mut" style="font-size:13px;margin-top:6px;line-height:1.45">${lines.map(md).join('<br>')}</div></button>`;
+}
+V.briefs = () => {
+  const b = S.briefs || (S.asleep && S.home && S.home.brief ? {items: [S.home.brief]} : null);  // asleep: the snapshot's one
+  if (!b) return loading();
+  return `<h1 class="hrow">Daily briefs<span class="sp"></span>${refreshBtn()}</h1><p class="sub">Morning brief 09:00 · evening check 21:00, Israel time. One the laptop missed while asleep runs when it wakes.</p>
+  ${b.items.length ? b.items.map(x => { const [ic, name] = BRIEF[x.kind] || ['🔔', 'Brief'];
+    return `<div class="card"><div class="mut" style="font-size:12px;margin-bottom:6px">${ic} ${name} · ${esc(x.when)} Israel</div><div class="ans">${md(x.text)}</div></div>`; }).join('')
+    : '<div class="card mut">No briefs in the last 7 days yet. The next one comes at 09:00 or 21:00 Israel time.</div>'}`;
+};
 V.home = () => {
   const h = S.home;
   if (!h) return loading();
@@ -308,6 +331,7 @@ V.home = () => {
   const r = h.reels || {};
   const hour = new Date().getHours(), hi = hour < 5 ? 'Good night' : hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
   return `<h1>${hi}</h1><p class="sub">${L.time_ny ? `${esc(L.time_ny)} New York · ${esc(L.time_il)} Israel` : ''}${L.power ? ` · ${L.power.charger ? '🔌 charger' : '🔋 battery'}${L.power.battery != null ? ' ' + L.power.battery + '%' : ''}` : ''}${L.disk_gb != null ? ` · ${L.disk_gb} GB free` : ''}${L.hermes === false ? ' · ⚠️ Hermes not answering' : ''}</p>
+  ${briefCard(h.brief)}
   <div class="pcgrid"><div>
   ${days.map((d, i) => { const di = items.filter(x => x.day === d); const dt = new Date(d + 'T12:00:00');
     return `<h2>${i === 0 ? 'Today · ' : i === 1 ? 'Tomorrow · ' : ''}${DAYN[(dt.getDay() + 6) % 7]} ${dt.getDate()} ${MONN[dt.getMonth()]}<span class="sp"></span>${i === 0 ? `<button class="lnk" onclick="A.go('schedule')">Schedule ›</button>` : ''}</h2>
@@ -539,7 +563,7 @@ V.creatordone = () => { const c = CRS().find(x => x.id === S.cr) || CR(); return
   <button class="btn" onclick="A.run('ask',{extra:${esc(JSON.stringify(`Set up a new AI model for the AI OFM Creator app: name ${c.name}, Instagram ${c.handle || '(none yet)'}. Plan only, change nothing yet: her project folder next to the main creator's project, what the persona needs from me, and the reference-images skill plan with its cost (dry run). Ask me what you need.`))}})">🧭 Plan her project with Hermes</button>`; };
 
 /* ---------------------------------------------------------------- more */
-V.more = () => `<h1>More</h1><div class="list">${[['results', '📊', 'Results', 'Last 7 days · what to make next'], ['lessons', '🧠', 'Lessons', 'Your corrections → skill changes'],
+V.more = () => `<h1>More</h1><div class="list">${[['briefs', '🔔', 'Daily briefs', 'Morning 09:00 · evening 21:00 (Israel)'], ['results', '📊', 'Results', 'Last 7 days · what to make next'], ['lessons', '🧠', 'Lessons', 'Your corrections → skill changes'],
   ['spending', '💰', 'Spending', 'Credits and $ this week'], ['history', '💬', 'Chat history', 'Every Hermes job from the app'],
   ['laptop', '🤖', 'Bot + laptop', 'Status, power, disk'], ['accounts', '👥', 'Accounts', 'Verified Telegram accounts'], ['appearance', '🎨', 'Appearance', 'Theme' + (DESKTOP ? ' · PC window' : '')]]
   .map(([v, ic, n, d]) => `<button class="item" onclick="A.go('${v}')"><div class="ic">${ic}</div><div class="tx"><b>${n}</b><span>${d}</span></div><div class="end">›</div></button>`).join('')}</div>`;
